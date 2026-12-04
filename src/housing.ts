@@ -11,6 +11,7 @@ export interface Notice {
   세부안내_주의사항: string
   공식신청_URL: string
   기준일: string
+  noticeDate?: string
 }
 
 export const listItems = (value: string) => value.split(';').map(s => s.trim()).filter(Boolean)

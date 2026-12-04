@@ -2,6 +2,8 @@ import { loadEnvFile } from 'node:process'
 import { readExcelNotices, writeNotices } from './notice-files.mjs'
 import { presetFor } from './housing-presets.mjs'
 import { fileURLToPath } from 'node:url'
+import { dedupeCorrectionNotices } from '../src/utils/notice.ts'
+import { normalizeNoticeRegion } from '../src/utils/region.ts'
 
 const root = new URL('../', import.meta.url)
 const endpoint = 'https://apis.data.go.kr/B552555/lhLeaseNoticeInfo1/lhLeaseNoticeInfo1'
@@ -51,6 +53,7 @@ function convert(row) {
   }
   return {
     공고명: title, 기관_유형: 'LH/' + (row.AIS_TP_CD_NM || row.UPP_AIS_TP_NM || '임대주택'),
+    noticeDate: String(row.PAN_NT_ST_DT ?? ''),
     지역: row.CNP_CD_NM || '공고문 확인', 접수마감일: deadline,
     핵심자격_요약: preset.eligibility.join('; '), 필수준비물: preset.documents.join('; '),
     임대조건_혜택: '보증금, 임대료 및 지원 한도는 공식 공고문의 공급 조건을 확인하세요.',
@@ -81,7 +84,10 @@ async function main() {
     if (received >= total) break
   }
   const titles = new Set(), links = new Set(), merged = []
-  for (const notice of [...curated, ...api]) {
+  const candidates = dedupeCorrectionNotices([...curated, ...api].map(notice => ({
+    ...notice, 지역: normalizeNoticeRegion(notice.지역, notice.공식신청_URL),
+  })))
+  for (const notice of candidates) {
     const title = notice.공고명.normalize('NFC').replace(/\s+/g, '')
     let link = ''
     if (notice.공식신청_URL) {

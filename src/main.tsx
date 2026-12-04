@@ -6,11 +6,15 @@ import rawNotices from './data/notices.json'
 import { listItems, noticeKey, ordered } from './housing'
 import { deadline, shortDate, fullDate, todayInKorea, nextKoreanMidnight } from './utils/date'
 import { normalizeNoticeRegion, normalizeRegion, regionOptions, matchesRegion } from './utils/region'
+import { dedupeCorrectionNotices, selectVisibleNotice } from './utils/notice'
 import type { Notice } from './housing'
 import neighborhood from './assets/neighborhood.webp'
 import './styles.css'
 
-const notices: Notice[] = rawNotices.map(n => ({...n, 지역: normalizeNoticeRegion(n.지역, n.공식신청_URL)}))
+// Deduplicate before generating filter options, counts, pages or selection.
+const notices: Notice[] = dedupeCorrectionNotices(
+  rawNotices.map(n => ({...n, 지역: normalizeNoticeRegion(n.지역, n.공식신청_URL)})),
+)
 const agencies = [...new Set(notices.map(n => n.기관_유형))].filter(Boolean)
 const regions = regionOptions(notices.map(n => n.지역))
 
@@ -125,7 +129,9 @@ function App() {
   const current = Math.min(page, Math.max(1, pageCount))
   const offset = (current - 1) * pageSize
   const cards = visible.slice(offset, offset + pageSize)
-  const selected = cards.find(n => noticeKey(n) === choice) ?? cards[0]
+  const selected = selectVisibleNotice(cards, choice, noticeKey)
+  const selectedKey = selected ? noticeKey(selected) : ''
+  useEffect(() => { setChoice(selectedKey) }, [selectedKey])
   function resetPage() { setPage(1); setChoice('') }
   const changeFilter = (set: (v:string) => void) => (v:string) => { set(v); resetPage() }
   function movePage(next: number) {
