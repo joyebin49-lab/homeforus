@@ -11,8 +11,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
-    "convert": "node scripts/convert-excel.mjs",
-    "fetch-lh": "node scripts/fetch-lh.mjs"
+    "convert": "node --experimental-strip-types scripts/convert-excel.mjs",
+    "fetch-lh": "node --experimental-strip-types scripts/fetch-lh.mjs"
   },
   "dependencies": {
     "react": "^19.1.1",

@@ -2,6 +2,7 @@ import XLSX from 'xlsx'
 import { mkdir, rename, writeFile, rm } from 'node:fs/promises'
 import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { normalizeNoticeRegion } from '../src/utils/region.ts'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const output = resolve(root, 'src/data/notices.json')
@@ -49,6 +50,7 @@ export function readExcelNotices(input = resolve(root, "youth_housing_data.xlsx"
       return [field, dates.has(field) ? dateValue(value, field, index+1, !!workbook.Workbook?.WBProps?.date1904) : String(value).trim()]
     })
     const notice = Object.fromEntries(values)
+    notice.지역 = normalizeNoticeRegion(notice.지역, notice.공식신청_URL)
     if (!notice.공고명) throw new Error(`${index+1}행 공고명이 비어 있습니다.`)
     if (notice.공식신청_URL && !/^https?:\/\//i.test(notice.공식신청_URL)) throw new Error(`${index+1}행 공식신청_URL을 확인하세요.`)
     notices.push(notice)
@@ -60,7 +62,10 @@ export async function writeNotices(notices) {
   await mkdir(dirname(output), {recursive:true})
   const temporary = output + '.' + process.pid + '.tmp'
   try {
-    await writeFile(temporary, JSON.stringify(notices, null, 2) + '\n', 'utf8')
+    const normalized = notices.map(notice => ({
+      ...notice, 지역: normalizeNoticeRegion(notice.지역, notice.공식신청_URL),
+    }))
+    await writeFile(temporary, JSON.stringify(normalized, null, 2) + '\n', 'utf8')
     await rename(temporary, output)
   } finally {
     await rm(temporary, {force: true})

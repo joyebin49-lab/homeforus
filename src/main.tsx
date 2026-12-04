@@ -5,13 +5,14 @@ import type { LucideIcon } from 'lucide-react'
 import rawNotices from './data/notices.json'
 import { listItems, noticeKey, ordered } from './housing'
 import { deadline, shortDate, fullDate, todayInKorea, nextKoreanMidnight } from './utils/date'
+import { normalizeNoticeRegion, normalizeRegion, regionOptions, matchesRegion } from './utils/region'
 import type { Notice } from './housing'
 import neighborhood from './assets/neighborhood.webp'
 import './styles.css'
 
-const notices: Notice[] = rawNotices
+const notices: Notice[] = rawNotices.map(n => ({...n, 지역: normalizeNoticeRegion(n.지역, n.공식신청_URL)}))
 const agencies = [...new Set(notices.map(n => n.기관_유형))].filter(Boolean)
-const regions = [...new Set(notices.map(n => n.지역))].filter(Boolean)
+const regions = regionOptions(notices.map(n => n.지역))
 
 function Header({baseDate}: {baseDate: string}) {
   return <header><div className="shell header-inner">
@@ -36,7 +37,7 @@ function NoticeCard({n, baseDate, active, choose}: {n: Notice, baseDate: string,
   return <button className={'notice-card ' + (active ? 'selected' : '')} aria-pressed={active} aria-controls="notice-detail" onClick={choose}>
     <span className="card-meta"><DeadlineBadge value={n.접수마감일} baseDate={baseDate}/><span className="agency">{n.기관_유형}</span><span className="selection">{active && <Check size={12} strokeWidth={3}/>}</span></span>
     <strong>{n.공고명}</strong>
-    <span className="card-foot"><span><MapPin size={14}/>{n.지역}</span><em/><span><CalendarDays size={14}/>{n.접수마감일 === '상시모집' ? '상시 접수' : fullDate(n.접수마감일) ? shortDate(n.접수마감일) + ' 마감' : n.접수마감일 || '일정 미정'}</span></span>
+    <span className="card-foot"><span><MapPin size={14}/>{normalizeRegion(n.지역)}</span><em/><span><CalendarDays size={14}/>{n.접수마감일 === '상시모집' ? '상시 접수' : fullDate(n.접수마감일) ? shortDate(n.접수마감일) + ' 마감' : n.접수마감일 || '일정 미정'}</span></span>
   </button>
 }
 
@@ -76,7 +77,7 @@ function NoticeDetail({n, baseDate}: {n: Notice, baseDate: string}) {
   const formattedDeadline = fullDate(n.접수마감일)
   const items = listItems(n.핵심자격_요약)
   return <section id="notice-detail" aria-label="선택한 공고 상세">
-    <div className="detail-meta"><span className="detail-label"><FileText size={15}/>선택한 공고</span><span>{n.기관_유형}</span><span className="detail-region"><MapPin size={14}/>{n.지역}</span></div>
+    <div className="detail-meta"><span className="detail-label"><FileText size={15}/>선택한 공고</span><span>{n.기관_유형}</span><span className="detail-region"><MapPin size={14}/>{normalizeRegion(n.지역)}</span></div>
     <h2 className="notice-title">{n.공고명}</h2>
     <div className="summaries">
       <section className="panel deadline-panel"><PanelHeading icon={CalendarDays} text="접수 마감 기한"/>
@@ -118,7 +119,7 @@ function App() {
   const [choice, setChoice] = useState('')
   const [limit, setLimit] = useState(6)
   const [page, setPage] = useState(1)
-  const visible = ordered(notices.filter(n => (!agency || agency === n.기관_유형) && (!region || region === n.지역)), baseDate)
+  const visible = ordered(notices.filter(n => (!agency || agency === n.기관_유형) && matchesRegion(n.지역, region)), baseDate)
   const pageSize = limit || Math.max(1, visible.length)
   const pageCount = Math.ceil(visible.length / pageSize)
   const current = Math.min(page, Math.max(1, pageCount))
