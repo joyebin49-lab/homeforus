@@ -3,21 +3,21 @@ import { createRoot } from 'react-dom/client'
 import { House, Building2, MapPin, CalendarDays, Clock3, ChevronDown, Check, CircleCheck, ListFilter, ListChecks, RotateCcw, ExternalLink, ClipboardCheck, UserRoundCheck, BadgeInfo, FileText, Landmark, Globe2, Info, SearchX, ArrowDownWideNarrow } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import rawNotices from './data/notices.json'
-import { deadline, listItems, noticeKey, ordered, shortDate, todayInKorea } from './housing'
+import { listItems, noticeKey, ordered } from './housing'
+import { deadline, shortDate, fullDate, todayInKorea, nextKoreanMidnight } from './utils/date'
 import type { Notice } from './housing'
 import neighborhood from './assets/neighborhood.webp'
 import './styles.css'
 
 const notices: Notice[] = rawNotices
-const latest = notices.map(n => n.기준일).sort().at(-1)
 const agencies = [...new Set(notices.map(n => n.기관_유형))].filter(Boolean)
 const regions = [...new Set(notices.map(n => n.지역))].filter(Boolean)
 
-function Header() {
+function Header({baseDate}: {baseDate: string}) {
   return <header><div className="shell header-inner">
     <a className="brand" href="#top" aria-label="청년 주거 혜택 한눈에 보기 홈"><span className="brand-icon"><House size={23} strokeWidth={2.5}/></span>청년주거 가이드</a>
     <nav aria-label="주요 메뉴"><a href="#notices">공고 살펴보기</a><a href="#portals">공식 포털</a></nav>
-    {latest && <span className="reference"><CalendarDays size={15}/>기준일 <b>{shortDate(latest)}</b></span>}
+    <span className="reference"><CalendarDays size={15}/>기준일 <b>{shortDate(baseDate)}</b></span>
   </div></header>
 }
 
@@ -27,16 +27,16 @@ function Filter({label, options, value, change, icon: Icon}: {label: string, opt
   </select><ChevronDown size={14} className="select-chevron"/></label>
 }
 
-function DeadlineBadge({value, today}: {value: string, today: string}) {
-  const status = deadline(value, today)
+function DeadlineBadge({value, baseDate}: {value: string, baseDate: string}) {
+  const status = deadline(value, baseDate)
   return <span className={'badge ' + status.tone}><i/>{status.label}</span>
 }
 
-function NoticeCard({n, today, active, choose}: {n: Notice, today: string, active: boolean, choose: () => void}) {
+function NoticeCard({n, baseDate, active, choose}: {n: Notice, baseDate: string, active: boolean, choose: () => void}) {
   return <button className={'notice-card ' + (active ? 'selected' : '')} aria-pressed={active} aria-controls="notice-detail" onClick={choose}>
-    <span className="card-meta"><DeadlineBadge value={n.접수마감일} today={today}/><span className="agency">{n.기관_유형}</span><span className="selection">{active && <Check size={12} strokeWidth={3}/>}</span></span>
+    <span className="card-meta"><DeadlineBadge value={n.접수마감일} baseDate={baseDate}/><span className="agency">{n.기관_유형}</span><span className="selection">{active && <Check size={12} strokeWidth={3}/>}</span></span>
     <strong>{n.공고명}</strong>
-    <span className="card-foot"><span><MapPin size={14}/>{n.지역}</span><em/><span><CalendarDays size={14}/>{n.접수마감일 === '상시모집' ? '상시 접수' : shortDate(n.접수마감일) + ' 마감'}</span></span>
+    <span className="card-foot"><span><MapPin size={14}/>{n.지역}</span><em/><span><CalendarDays size={14}/>{n.접수마감일 === '상시모집' ? '상시 접수' : fullDate(n.접수마감일) ? shortDate(n.접수마감일) + ' 마감' : n.접수마감일 || '일정 미정'}</span></span>
   </button>
 }
 
@@ -71,8 +71,9 @@ function Checklist({n}: {n: Notice}) {
   </section>
 }
 
-function NoticeDetail({n, today}: {n: Notice, today: string}) {
-  const timing = deadline(n.접수마감일, today)
+function NoticeDetail({n, baseDate}: {n: Notice, baseDate: string}) {
+  const timing = deadline(n.접수마감일, baseDate)
+  const formattedDeadline = fullDate(n.접수마감일)
   const items = listItems(n.핵심자격_요약)
   return <section id="notice-detail" aria-label="선택한 공고 상세">
     <div className="detail-meta"><span className="detail-label"><FileText size={15}/>선택한 공고</span><span>{n.기관_유형}</span><span className="detail-region"><MapPin size={14}/>{n.지역}</span></div>
@@ -80,7 +81,7 @@ function NoticeDetail({n, today}: {n: Notice, today: string}) {
     <div className="summaries">
       <section className="panel deadline-panel"><PanelHeading icon={CalendarDays} text="접수 마감 기한"/>
         <strong className={'big-day ' + timing.tone}>{timing.label}</strong>
-        {n.접수마감일 !== '상시모집' && <p className="deadline-date">{new Intl.DateTimeFormat('ko-KR',{dateStyle:'full',timeZone:'UTC'}).format(new Date(n.접수마감일))}</p>}
+        {formattedDeadline && <p className="deadline-date">{formattedDeadline}</p>}
         <span className="timing-note"><Clock3 size={15}/>{timing.tone === 'rolling' ? '세부 접수 일정은 아래 안내를 확인하세요.' : timing.tone === 'urgent' ? '마감이 임박했어요' : timing.tone === 'closed' ? '접수가 종료되었어요' : '접수 시간을 확인하세요'}</span>
       </section>
       <section className="panel"><PanelHeading icon={UserRoundCheck} text="핵심 신청 자격"/>
@@ -104,20 +105,20 @@ function Portals() {
 }
 
 function App() {
-  const [today, setToday] = useState(todayInKorea)
+  const [baseDate, setBaseDate] = useState(todayInKorea)
   useEffect(() => {
     // Recompute at the next Korean midnight and on return from a suspended tab.
-    const update = () => setToday(todayInKorea())
-    const next = Date.parse(today + 'T00:00:00+09:00') + 86400000
+    const update = () => setBaseDate(todayInKorea())
+    const next = nextKoreanMidnight(baseDate)
     const timer = window.setTimeout(update, Math.max(100, next - Date.now() + 50))
     document.addEventListener('visibilitychange', update)
     return () => {clearTimeout(timer); document.removeEventListener('visibilitychange', update)}
-  }, [today])
+  }, [baseDate])
   const [agency, setAgency] = useState(''), [region, setRegion] = useState('')
   const [choice, setChoice] = useState('')
   const [limit, setLimit] = useState(6)
   const [page, setPage] = useState(1)
-  const visible = ordered(notices.filter(n => (!agency || agency === n.기관_유형) && (!region || region === n.지역)), today)
+  const visible = ordered(notices.filter(n => (!agency || agency === n.기관_유형) && (!region || region === n.지역)), baseDate)
   const pageSize = limit || Math.max(1, visible.length)
   const pageCount = Math.ceil(visible.length / pageSize)
   const current = Math.min(page, Math.max(1, pageCount))
@@ -131,7 +132,7 @@ function App() {
     setChoice('')
     document.getElementById('notices')?.scrollIntoView({block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'})
   }
-  return <div id="top"><Header/><main className="shell">
+  return <div id="top"><Header baseDate={baseDate}/><main className="shell">
     <section className="hero"><div className="hero-copy"><h1>청년 주거 혜택 <span>한눈에 보기</span></h1><p>내게 맞는 임대주택 공고를 찾고,<br/>신청 자격부터 준비 서류까지 함께 확인하세요.</p></div><img src={neighborhood} alt="" fetchPriority="high"/></section>
     <section id="notices"><div className="section-top"><div className="section-heading"><h2>주택 공고</h2><span className="count" aria-live="polite">{visible.length}건</span></div>
       <div className="filters"><Filter icon={Building2} label="기관·유형" options={agencies} value={agency} change={changeFilter(setAgency)}/><Filter icon={MapPin} label="지역" options={regions} value={region} change={changeFilter(setRegion)}/></div></div>
@@ -143,7 +144,7 @@ function App() {
           </select><ChevronDown size={14} className="select-chevron"/></span>
         </label>
       </div>
-      <div className="notice-grid" role="group" aria-label="공고 선택">{cards.map(n => <NoticeCard key={noticeKey(n)} n={n} today={today} active={n === selected} choose={() => setChoice(noticeKey(n))}/>)}</div>
+      <div className="notice-grid" role="group" aria-label="공고 선택">{cards.map(n => <NoticeCard key={noticeKey(n)} n={n} baseDate={baseDate} active={n === selected} choose={() => setChoice(noticeKey(n))}/>)}</div>
       <p className="page-range" role="status">전체 {visible.length}건{cards.length > 0 && ` 중 ${offset + 1}~${offset + cards.length}건`}</p>
       {pageCount > 1 && <nav className="pagination" aria-label="공고 목록 페이지">
         <button disabled={current === 1} onClick={() => movePage(current - 1)}>이전</button>
@@ -154,7 +155,7 @@ function App() {
       </nav>}
       {!visible.length && <div className="empty"><SearchX size={30}/><p>{notices.length ? '조건에 맞는 공고가 없습니다.' : '등록된 공고가 없습니다.'}</p>{(agency || region) && <button onClick={() => {setRegion('');setAgency('');setChoice('')}}><ListFilter size={16}/>필터 초기화</button>}</div>}
     </section>
-    {selected && <NoticeDetail key={noticeKey(selected)} n={selected} today={today}/>}
+    {selected && <NoticeDetail key={noticeKey(selected)} n={selected} baseDate={baseDate}/>}
     <Portals/>
   </main><footer><div className="shell"><Info size={17}/><p>최종 신청 전에는 반드시 해당 기관의 공식 공고문에서 자격 요건과 접수 일정을 확인해 주세요.</p></div></footer></div>
 }

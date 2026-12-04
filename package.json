@@ -10,6 +10,7 @@
     "dev": "vite --host 127.0.0.1 --port 5173 --strictPort",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
     "convert": "node scripts/convert-excel.mjs",
     "fetch-lh": "node scripts/fetch-lh.mjs"
   },
