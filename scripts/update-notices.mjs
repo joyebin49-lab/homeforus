@@ -5,6 +5,8 @@ import { normalizeNoticeRegion } from '../src/utils/region.ts'
 
 const dataFile = new URL('../src/data/notices.json', import.meta.url)
 const statuses = ['접수중', '공고중']
+const rentalTypes = ['06', '13']
+const model = 'gemini-3.1-flash-lite'
 const service = 'https://apis.data.go.kr/B552555/'
 const fields = ['핵심자격_요약', '필수준비물', '임대조건_혜택', '세부안내_주의사항']
 const schema = {
@@ -13,47 +15,83 @@ const schema = {
     ? {type: 'array', items: {type: 'string'}} : {type: 'string'}])),
 }
 
-async function json(url, options = {}) {
-  const response = await fetch(url, {...options, signal: AbortSignal.timeout(45000), redirect: 'error'})
-  if (!response.ok) throw new Error('HTTP ' + response.status)
-  return response.json()
+function diagnostic(error) {
+  let message = String(error?.message ?? error)
+  for (const key of [process.env.LH_API_KEY, process.env.GEMINI_API_KEY].filter(Boolean)) {
+    const forms = [key, encodeURIComponent(key)]
+    try { forms.push(decodeURIComponent(key)) } catch { /* Keep the literal key redacted. */ }
+    for (const form of forms) message = message.replaceAll(form, '[redacted]')
+  }
+  return message.replace(/https?:\/\/\S+/gi, '[URL]').replace(/[\r\n]+/g, ' ').slice(0, 500)
 }
 
-async function lh(path, params) {
-  const url = new URL(path, service)
-  url.search = new URLSearchParams({...params, serviceKey: decodeURIComponent(process.env.LH_API_KEY)})
-  const blocks = await json(url)
-  if (!Array.isArray(blocks) || !blocks.some(b => b.resHeader?.[0]?.SS_CODE === 'Y')) throw new Error('LH 응답 오류')
-  return blocks
-}
-
-async function* candidates() {
-  for (const status of statuses) {
-    const pages = new Set()
-    for (let page = 1, received = 0; ; page++) {
-      const blocks = await lh('lhLeaseNoticeInfo1/lhLeaseNoticeInfo1', {
-        UPP_AIS_TP_CD: '06', PAN_SS: status, PG_SZ: '100', PAGE: String(page),
-      })
-      const rows = blocks.find(b => Array.isArray(b.dsList))?.dsList
-      if (!rows) throw new Error('목록 누락')
-      if (!rows.length) break
-      const signature = JSON.stringify(rows.map(r => r.PAN_ID || r.DTL_URL || r.PAN_NM))
-      if (pages.has(signature)) throw new Error('목록 페이지 반복')
-      pages.add(signature)
-      yield* rows
-      received += rows.length
-      const total = Number(rows[0].ALL_CNT)
-      if (Number.isFinite(total) ? received >= total : rows.length < 100) break
+async function json(stage, url, options = {}) {
+  try {
+    const response = await fetch(url, {...options, signal: AbortSignal.timeout(45000), redirect: 'error'})
+    const body = await response.text()
+    let payload
+    try { payload = JSON.parse(body) } catch {
+      const reason = body.match(/<returnAuthMsg>([^<]+)/i)?.[1] || body.match(/<returnReasonCode>([^<]+)/i)?.[1]
+      throw new Error(`HTTP ${response.status} JSON 응답 아님 ${reason ?? ''}`)
     }
+    if (!response.ok || payload?.error) {
+      throw new Error([`HTTP ${response.status}`, payload?.error?.status, payload?.error?.message].filter(Boolean).join(' '))
+    }
+    return payload
+  } catch (error) {
+    throw new Error(`${stage}: ${diagnostic(error)}`)
   }
 }
 
-function eligible(row) {
+async function lh(stage, path, params) {
+  const url = new URL(path, service)
+  url.search = new URLSearchParams({...params, serviceKey: decodeURIComponent(process.env.LH_API_KEY)})
+  const blocks = await json(stage, url)
+  const header = Array.isArray(blocks) && blocks.find(b => b.resHeader)?.resHeader?.[0]
+  if (header?.SS_CODE !== 'Y') throw new Error(`${stage}: SS_CODE=${header?.SS_CODE ?? '없음'} ${header?.SS_MSG ?? ''}`)
+  return blocks
+}
+
+async function* pagesFor(type, status) {
+  const pages = new Set()
+  let received = 0
+  let total
+  for (let page = 1; ; page++) {
+    const stage = `LH 목록 유형=${type} 상태=${status} 페이지=${page}`
+    const blocks = await lh(stage, 'lhLeaseNoticeInfo1/lhLeaseNoticeInfo1', {
+      UPP_AIS_TP_CD: type, PAN_SS: status, PG_SZ: '100', PAGE: String(page),
+    })
+    const rows = blocks.find(b => Array.isArray(b.dsList))?.dsList
+    if (!rows) throw new Error(stage + ': 목록 누락')
+    const count = Number(rows[0]?.ALL_CNT)
+    if (Number.isSafeInteger(count) && count > 0) total = count
+    received += rows.length
+    console.log(`${stage} 수신=${rows.length} 누적=${received} 전체=${total ?? '미제공'}`)
+    if (!rows.length) {
+      if (received < total) throw new Error(stage + ': 전체 건수에 도달하기 전에 빈 페이지 수신')
+      return
+    }
+    const signature = JSON.stringify(rows.map(r => r.PAN_ID || r.DTL_URL || r.PAN_NM))
+    if (pages.has(signature)) throw new Error(stage + ': 목록 페이지 반복')
+    pages.add(signature)
+    yield* rows
+    if (received >= total) return
+  }
+}
+
+export async function* candidates() {
+  for (const type of rentalTypes) {
+    for (const status of statuses) yield* pagesFor(type, status)
+  }
+}
+
+export function eligible(row) {
   const title = [row.PAN_NM, row.AIS_TP_CD_NM].join(' ').replace(/\s/g, '')
-  return statuses.includes(row.PAN_SS) && (!row.UPP_AIS_TP_CD || String(row.UPP_AIS_TP_CD).padStart(2,'0') === '06')
-    && /청년|행복주택|전세임대|매입임대|기숙사/.test(title)
-    && !/상가|어린이집|고령자전용|고령자복지주택/.test(title)
-    && (!/고령자|신혼부부전용/.test(title) || /청년|대학생/.test(title))
+  if (!statuses.includes(row.PAN_SS?.trim())) return false
+  if (row.UPP_AIS_TP_CD && !rentalTypes.includes(String(row.UPP_AIS_TP_CD).padStart(2, '0'))) return false
+  if (/상가|어린이집/.test(title)) return false
+  if (/청년|대학생|대학원생|사회초년생|기숙사/.test(title)) return true
+  return /행복주택|전세임대|매입임대/.test(title) && !/고령자|신혼부부전용/.test(title)
 }
 
 function officialLink(raw) {
@@ -73,11 +111,11 @@ async function summarize(row) {
     .filter(k => row[k]).map(k => [k, row[k]]))
   let details = []
   if (params.PAN_ID && params.CCR_CNNT_SYS_DS_CD && params.SPL_INF_TP_CD) {
-    const blocks = await lh('lhLeaseNoticeDtlInfo1/getLeaseNoticeDtlInfo1', params)
+    const blocks = await lh('LH 상세', 'lhLeaseNoticeDtlInfo1/getLeaseNoticeDtlInfo1', params)
     details = blocks.flatMap(b => Object.entries(b).filter(([k]) => /^ds/i.test(k)).map(([,v]) => v))
   }
   const source = JSON.stringify({title:row.PAN_NM, type:row.AIS_TP_CD_NM, details}).slice(0,24000)
-  const result = await json('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent', {
+  const result = await json(`Gemini ${model}`, `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: 'POST',
     headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY, 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -87,19 +125,21 @@ async function summarize(row) {
     }),
   })
   const candidate = result.candidates?.[0]
-  if (candidate?.finishReason !== 'STOP') throw new Error('Gemini 요약 미완료')
+  if (candidate?.finishReason !== 'STOP') throw new Error(`Gemini ${model} 요약 미완료: ${candidate?.finishReason ?? result.promptFeedback?.blockReason ?? '응답 후보 없음'}`)
   const parts = candidate.content?.parts ?? []
-  return JSON.parse(parts.filter(part => !part.thought).map(part => part.text).join(''))
+  try {
+    return JSON.parse(parts.filter(part => !part.thought).map(part => part.text).join(''))
+  } catch { throw new Error(`Gemini ${model}: 요약 JSON 파싱 실패`) }
 }
 
 function summaryFields(value) {
-  if (!value || Object.keys(value).length !== fields.length) throw new Error('요약 필드 오류')
+  if (!value || Object.keys(value).length !== fields.length) throw new Error('Gemini 요약 필드 오류')
   const text = v => typeof v === 'string' && v.trim().length > 0
   return Object.fromEntries(fields.map((key, i) => {
     const v = value[key]
     if (i < 2 && Array.isArray(v) && v.length && v.every(text)) return [key, v.map(s => s.trim()).join('; ')]
     if (i >= 2 && text(v)) return [key, v.trim()]
-    throw new Error('요약 형식 오류')
+    throw new Error(`Gemini 요약 형식 오류: ${key}`)
   }))
 }
 
@@ -114,9 +154,9 @@ export async function mergeNotices(existing, rows, generate = summarize) {
   for (const n of existing) {
     try { remember(n.공식신청_URL, n.PAN_ID) } catch { /* Preserve non-LH and legacy entries. */ }
   }
-  let skipped = 0, failed = 0
+  let skipped = 0, failed = 0, filtered = 0
   for await (const row of rows) {
-    if (!eligible(row)) continue
+    if (!eligible(row)) { filtered++; continue }
     try {
       if (ids.has(String(row.PAN_ID))) { skipped++; continue }
       const link = officialLink(row.DTL_URL || row.DTL_URL_MOB)
@@ -135,10 +175,10 @@ export async function mergeNotices(existing, rows, generate = summarize) {
     } catch (error) {
       failed++
       // Never log provider response bodies, credential-bearing URLs or request objects.
-      console.warn('공고 건너뜀', String(row.PAN_ID ?? '').replace(/\D/g,''), error.name)
+      console.warn('공고 건너뜀', String(row.PAN_ID ?? '').replace(/\D/g,''), diagnostic(error))
     }
   }
-  return {notices, skipped, failed}
+  return {notices, skipped, failed, filtered}
 }
 
 async function main() {
@@ -146,9 +186,9 @@ async function main() {
   if (process.argv.slice(2).some(arg => arg !== '--dry-run')) throw new Error('지원하지 않는 옵션')
   if (!process.env.LH_API_KEY || !process.env.GEMINI_API_KEY) throw new Error('LH_API_KEY 및 GEMINI_API_KEY 필요')
   const existing = JSON.parse(await readFile(dataFile,'utf8'))
-  const {notices, skipped, failed} = await mergeNotices(existing, candidates())
+  const {notices, skipped, failed, filtered} = await mergeNotices(existing, candidates())
   const added = notices.slice(existing.length)
-  console.log(JSON.stringify({dryRun, added:added.length, skipped, failed}))
+  console.log(JSON.stringify({dryRun, added:added.length, skipped, failed, filtered}))
   if (dryRun) { console.log(JSON.stringify(added,null,2)); return }
   if (!added.length) return
   const tmp = new URL('notices.' + process.pid + '.tmp', dataFile)
@@ -159,5 +199,5 @@ async function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().catch(error => { console.error('공고 갱신 실패', error.message.includes('KEY 필요') ? error.message : error.name); process.exitCode = 1 })
+  main().catch(error => { console.error('공고 갱신 실패', diagnostic(error)); process.exitCode = 1 })
 }

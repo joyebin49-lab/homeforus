@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mergeNotices } from '../scripts/update-notices.mjs'
+import { candidates, eligible, mergeNotices } from '../scripts/update-notices.mjs'
 
 test('append valid new LH notices once, preserving existing records and isolating failures', async () => {
   const existing = [{공고명:'민간 공고', 공식신청_URL:'https://example.org/'},
@@ -46,4 +46,51 @@ test('Gemini structured response is saved only after successful completion', asy
   const result = await mergeNotices([], rows)
   assert.equal(result.failed, 1)
   assert.deepEqual(result.notices.map(n => [n.PAN_ID, n.핵심자격_요약]), [['2', '청년']])
+})
+
+test('pages through both statuses and rental codes even with short pages and missing totals', async t => {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    const params = url.searchParams
+    const group = params.get('UPP_AIS_TP_CD') + '-' + params.get('PAN_SS')
+    const page = Number(params.get('PAGE'))
+    calls.push([group, page])
+    const total = group.startsWith('06') ? '2' : ''
+    const dsList = page <= 2 ? [{PAN_ID: group + page, ALL_CNT: total}] : []
+    return Response.json([{resHeader: [{SS_CODE: 'Y'}], dsList}])
+  })
+  const rows = await Array.fromAsync(candidates())
+  assert.equal(rows.length, 8)
+  for (const status of ['접수중', '공고중']) {
+    for (const code of ['06', '13']) {
+      const pages = calls.filter(([group]) => group === code + '-' + status).map(([, page]) => page)
+      assert.deepEqual(pages, code === '06' ? [1, 2] : [1, 2, 3])
+    }
+  }
+})
+
+test('youth and mixed-audience rentals qualify in both categories', () => {
+  for (const title of ['청년 매입임대', '기숙사형 청년주택', '행복주택', '전세 임대', '청년·고령자복지주택 입주자 모집']) {
+    for (const code of ['06', '13']) {
+      assert.ok(eligible({PAN_NM: title, PAN_SS: '공고중', UPP_AIS_TP_CD: code}), title)
+    }
+  }
+  assert.ok(!eligible({PAN_NM: '고령자 전용 매입임대', PAN_SS: '접수중'}))
+  assert.ok(!eligible({PAN_NM: '청년 상가', PAN_SS: '접수중'}))
+})
+
+test('provider errors identify the notice, request stage, HTTP status and reason', async t => {
+  const log = t.mock.method(console, 'warn', () => {})
+  t.mock.method(globalThis, 'fetch', async url => {
+    const detail = new URL(url).hostname === 'apis.data.go.kr'
+    return Response.json({error: {message: detail ? 'access denied' : 'quota exceeded'}}, {status: detail ? 403 : 429})
+  })
+  const row = {PAN_NM: '청년주택', PAN_SS: '공고중', CLSG_DT: '2026.12.31', DTL_URL: 'https://apply.lh.or.kr/a'}
+  const result = await mergeNotices([], [
+    {...row, PAN_ID: '1', CCR_CNNT_SYS_DS_CD: '03', SPL_INF_TP_CD: '010'},
+    {...row, PAN_ID: '2'},
+  ])
+  assert.equal(result.failed, 2)
+  assert.match(log.mock.calls[0].arguments.join(' '), /공고 건너뜀 1 LH 상세: HTTP 403 access denied/)
+  assert.match(log.mock.calls[1].arguments.join(' '), /공고 건너뜀 2 Gemini gemini-3.1-flash-lite: HTTP 429 quota exceeded/)
 })
