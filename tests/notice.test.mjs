@@ -93,16 +93,15 @@ test('filter counts, pagination and stale selection use only deduplicated notice
   assert.equal(selectVisibleNotice([], 'original', n => n.id), undefined)
 })
 
-test('legacy notices still resolve after the daily feed grows', () => {
+test('the current feed keeps only the winning row for every correction group', () => {
   const raw = JSON.parse(readFileSync(new URL('../src/data/notices.json', import.meta.url), 'utf8'))
   const prepared = raw.map(n => ({...n, 지역: normalizeNoticeRegion(n.지역, n.공식신청_URL)}))
   const result = dedupeCorrectionNotices(prepared)
-  const removed = prepared.filter(n => !result.includes(n))
-  assert.ok(result.length <= prepared.length - 6)
-  assert.ok(removed.length >= 6)
-  assert.ok(removed.some(n => isCorrectionNotice(n.공고명)))
-  const ids = result.map(n => new URL(n.공식신청_URL).searchParams.get('panId'))
-  assert.ok(result.some(n => isCorrectionNotice(n.공고명) && n.공고명.includes('창녕영산')))
-  assert.ok(!ids.includes('2015122300020904'))
+  for (const correction of prepared.filter(n => isCorrectionNotice(n.공고명))) {
+    const matches = result.filter(n => n.지역 === correction.지역 &&
+      normalizeNoticeTitle(n.공고명) === normalizeNoticeTitle(correction.공고명))
+    assert.equal(matches.length, 1)
+    assert.ok(isCorrectionNotice(matches[0].공고명))
+  }
   assert.deepEqual(dedupeCorrectionNotices(result), result)
 })

@@ -1,6 +1,7 @@
 import { readFile, writeFile, rename, rm } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
-import { dateDay, todayInKorea } from '../src/utils/date.ts'
+import { dateDay, deadline, todayInKorea } from '../src/utils/date.ts'
+import { dedupeCorrectionNotices } from '../src/utils/notice.ts'
 import { normalizeNoticeRegion } from '../src/utils/region.ts'
 
 const dataFile = new URL('../src/data/notices.json', import.meta.url)
@@ -285,6 +286,23 @@ export async function mergeNotices(existing, rows, generate = summarize, {refres
   return {notices, skipped, failed, filtered}
 }
 
+export function retainRecentClosed(notices, baseDate = todayInKorea()) {
+  const closed = new Map()
+  for (const notice of notices) {
+    const status = deadline(notice.접수마감일, baseDate)
+    if (status.tone === 'closed') closed.set(notice, status.order)
+  }
+  if (closed.size <= 5) return notices
+
+  // Count the same distinct notices as the website. Keep all non-closed rows untouched.
+  const recent = dedupeCorrectionNotices(notices)
+    .filter(notice => closed.has(notice))
+    .sort((a, b) => closed.get(a) - closed.get(b))
+    .slice(0, 5)
+  const keep = new Set(recent)
+  return notices.filter(notice => !closed.has(notice) || keep.has(notice))
+}
+
 async function main() {
   const dryRun = process.argv.includes('--dry-run')
   if (process.argv.slice(2).some(arg => !['--dry-run', '--refresh-incomplete'].includes(arg))) throw new Error('지원하지 않는 옵션')
@@ -293,14 +311,17 @@ async function main() {
   const {notices, skipped, failed, filtered} = await mergeNotices(existing, candidates(), summarize, {
     refreshIncomplete: process.argv.includes('--refresh-incomplete'),
   })
-  const added = notices.slice(existing.length)
-  const refreshed = notices.slice(0, existing.length).filter((item, index) => item !== existing[index])
-  console.log(JSON.stringify({dryRun, refreshed: refreshed.length, added:added.length, skipped, failed, filtered}))
+  const retained = retainRecentClosed(notices)
+  const pruned = notices.length - retained.length
+  const saved = new Set(retained)
+  const added = notices.slice(existing.length).filter(item => saved.has(item))
+  const refreshed = notices.slice(0, existing.length).filter((item, index) => item !== existing[index] && saved.has(item))
+  console.log(JSON.stringify({dryRun, pruned, refreshed: refreshed.length, added:added.length, skipped, failed, filtered}))
   if (dryRun) { console.log(JSON.stringify([...refreshed, ...added],null,2)); return }
-  if (!added.length && !refreshed.length) return
+  if (!pruned && !added.length && !refreshed.length) return
   const tmp = new URL('notices.' + process.pid + '.tmp', dataFile)
   try {
-    await writeFile(tmp, JSON.stringify(notices,null,2) + '\n', {flag:'wx'})
+    await writeFile(tmp, JSON.stringify(retained,null,2) + '\n', {flag:'wx'})
     await rename(tmp,dataFile)
   } finally { await rm(tmp,{force:true}) }
 }

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { candidates, eligible, mergeNotices } from '../scripts/update-notices.mjs'
+import { candidates, eligible, mergeNotices, retainRecentClosed } from '../scripts/update-notices.mjs'
 
 test('append valid new LH notices once, preserving existing records and isolating failures', async () => {
   const existing = [{공고명:'민간 공고', 공식신청_URL:'https://example.org/'},
@@ -150,4 +150,18 @@ test('HWP-only, invalid downloads and unreadable PDF responses fall back with a 
   assert.match(messages, /PDF 미첨부\/추출 불가 7 .*HWP/)
   assert.match(messages, /PDF 헤더 없음/)
   assert.match(messages, /document has no pages/)
+})
+
+test('retention keeps five newest visible closures and every non-closed row in original order', () => {
+  const row = (title, end) => ({공고명: title, 접수마감일: end, 지역: '서울'})
+  const rows = [
+    row('예전', '2026-11-01'), row('상시', '상시모집'), row('당일', '2026-12-05'),
+    row('미래', '2026-12-06'), row('미정', ''), row('잘못된 날짜', '2026-11-31'),
+    row('수원', '2026-12-04'), row('[정정공고] 수원', '2026-12-04'),
+    row('가', '2026-12-03'), row('나', '2026-12-02'), row('다', '2026-12-01'),
+    row('마', '2026-11-30'), row('동일 마감일', '2026-11-30'),
+  ]
+  const retained = retainRecentClosed(rows, '2026-12-05')
+  assert.deepEqual(retained, rows.filter((_, i) => ![0, 6, 12].includes(i)))
+  assert.deepEqual(retainRecentClosed(retained, '2026-12-05'), retained)
 })
