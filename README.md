@@ -114,3 +114,17 @@ LH 재수집에서는 `noticeDate`를 별도 저장하고, 기존 제목·URL �
 | 창녕영산 1BL | 원공고 1건 + 2026-10-13 정정공고 1건 | 2026-10-21 정정공고 |
 
 2026-12-04 데이터 기준: **48건 → 42건**, 6개씩 보기 기준 **8페이지 → 7페이지**. `tests/notice.test.mjs`에서 제목 패턴·최신 판별·지역 별칭·일반 공고 보존·필터/페이지/선택 보정·실제 데이터 감소 건수를 검증합니다.
+
+## 매일 LH 신규 공고 갱신
+
+Actions의 **Update LH notices**가 main에서 매일 00:00 UTC(한국 시간 09:00)에 예약 실행됩니다. 저장소 Settings → Secrets and variables → Actions에 목록·상세 조회 서비스용 `LH_API_KEY`와 Gemini용 `GEMINI_API_KEY`를 등록하세요. main에 워크플로가 올라가고 Actions가 활성화되어야 합니다. 자동 반영에는 Actions의 main 쓰기 권한과 기존 Vercel Git 연동이 필요합니다. 수동 Run workflow의 dry_run 기본값은 true입니다.
+
+Node 22.12 이상에서 프로젝트 루트의 비공개 .env에 같은 키를 설정한 후 미리보기:
+
+```sh
+node --env-file=.env --experimental-strip-types scripts/update-notices.mjs --dry-run
+```
+
+미리보기에서도 신규 건은 Gemini 할당량을 사용합니다. 무료로 운영하려면 Google AI Studio에서 무료 등급 프로젝트의 키를 사용하세요. 결과 JSON과 건수를 출력하며 파일은 그대로 유지됩니다. 옵션을 빼면 신규 건이 있을 때만 원자적으로 파일을 교체합니다. 로컬 명령 자체는 git을 실행하지 않습니다. 키 없이 처리 로직을 검증하려면 `npm test`를 사용하세요.
+
+배치 입력·출력은 src/data/notices.json입니다. 기존 LH와 민간 공고는 그대로 유지합니다. 기존 공고는 PAN_ID 또는 정규화된 공식 URL로 확인해 건너뜁니다. 신규 항목만 목록 정보와 조회 가능한 상세 정보를 사용해 요약합니다. 자격 및 준비물 배열은 화면이 기대하는 세미콜론 구분 문자열로 저장합니다. 원문에서 확인되지 않는 조건은 공식 공고문 확인 대상으로 표시합니다. 개별 실패는 다음 수집에서 재시도하며, 목록 요청 실패 시 파일을 교체하지 않습니다.

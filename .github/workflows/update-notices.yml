@@ -1,0 +1,44 @@
+name: Update LH notices
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Preview without committing
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+concurrency:
+  group: update-lh-notices
+  cancel-in-progress: false
+jobs:
+  update:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Update notices
+        env:
+          LH_API_KEY: ${{ secrets.LH_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          args=()
+          if [[ "$DRY_RUN" == "true" ]]; then args+=(--dry-run); fi
+          node --experimental-strip-types scripts/update-notices.mjs "${args[@]}"
+      - name: Publish changed data
+        if: github.event_name == 'schedule' || !inputs.dry_run
+        run: |
+          if git diff --quiet -- src/data/notices.json; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- src/data/notices.json
+          git commit -m 'Update LH youth housing notices'
+          git push origin HEAD:main
