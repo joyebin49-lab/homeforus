@@ -9,6 +9,11 @@ on:
         type: boolean
         default: true
 
+      refresh_incomplete:
+        description: Reprocess active LH notices with incomplete summaries from their PDFs
+        type: boolean
+        default: false
+
 permissions:
   contents: write
 concurrency:
@@ -28,10 +33,12 @@ jobs:
         env:
           LH_API_KEY: ${{ secrets.LH_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          REFRESH_INCOMPLETE: ${{ github.event_name == 'workflow_dispatch' && inputs.refresh_incomplete }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         run: |
           args=()
           if [[ "$DRY_RUN" == "true" ]]; then args+=(--dry-run); fi
+          if [[ "$REFRESH_INCOMPLETE" == "true" ]]; then args+=(--refresh-incomplete); fi
           node --experimental-strip-types scripts/update-notices.mjs "${args[@]}"
       - name: Publish changed data
         if: github.event_name == 'schedule' || !inputs.dry_run

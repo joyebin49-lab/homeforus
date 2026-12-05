@@ -92,5 +92,62 @@ test('provider errors identify the notice, request stage, HTTP status and reason
   ])
   assert.equal(result.failed, 2)
   assert.match(log.mock.calls[0].arguments.join(' '), /공고 건너뜀 1 LH 상세: HTTP 403 access denied/)
-  assert.match(log.mock.calls[1].arguments.join(' '), /공고 건너뜀 2 Gemini gemini-3.1-flash-lite: HTTP 429 quota exceeded/)
+  assert.match(log.mock.calls.at(-1).arguments.join(' '), /공고 건너뜀 2 Gemini gemini-3.1-flash-lite: HTTP 429 quota exceeded/)
+})
+
+test('refresh reads the notice PDF and updates only the summaries once', async t => {
+  const pdf = Buffer.from('%PDF-1.7\nfixture')
+  const source = {
+    PAN_ID: '123', PAN_NM: '청년 행복주택', PAN_SS: '공고중', CLSG_DT: '2026.12.31',
+    DTL_URL: 'https://apply.lh.or.kr/notice?panId=123', CCR_CNNT_SYS_DS_CD: '03', SPL_INF_TP_CD: '010',
+  }
+  const prior = {공식신청_URL: source.DTL_URL, 필수준비물: '기타 필요 서류는 공식 공고문 확인 필요', 기준일: '2026-12-01'}
+  const summary = {핵심자격_요약: ['자격'], 필수준비물: ['재학증명서 (해당자)'], 임대조건_혜택: '조건', 세부안내_주의사항: '안내'}
+  const requests = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const {hostname, pathname} = new URL(url)
+    if (hostname === 'apis.data.go.kr') return Response.json([{resHeader: [{SS_CODE:'Y'}], dsAhflInfo: [
+      {AHFL_URL:'/map.pdf', AHFL_NM:'평면도.pdf'}, {AHFL_URL:'/download/1', AHFL_NM:'입주자모집공고문.pdf'},
+    ]}])
+    if (hostname === 'apply.lh.or.kr') {
+      assert.equal(pathname, '/download/1')
+      return new Response(pdf)
+    }
+    const parts = JSON.parse(options.body).contents[0].parts
+    assert.ok(JSON.parse(options.body).generationConfig.responseJsonSchema.required.includes('pdfReadable'))
+    assert.deepEqual(parts[1].inlineData, {mimeType:'application/pdf', data:pdf.toString('base64')})
+    return Response.json({candidates:[{finishReason:'STOP', content:{parts:[{text:JSON.stringify({...summary, pdfReadable:true})}]}}]})
+  })
+  const {notices} = await mergeNotices([prior], [source,source], undefined, {refreshIncomplete:true})
+  assert.deepEqual(notices, [{...prior, 핵심자격_요약:'자격', 필수준비물:'재학증명서 (해당자)', 임대조건_혜택:'조건', 세부안내_주의사항:'안내'}])
+  assert.equal(requests.mock.callCount(), 3)
+})
+
+test('HWP-only, invalid downloads and unreadable PDF responses fall back with a reason', async t => {
+  const log = t.mock.method(console, 'warn', () => {})
+  const summary = {핵심자격_요약:['공식 공고문 확인 필요'], 필수준비물:['공식 공고문 확인 필요'], 임대조건_혜택:'조건', 세부안내_주의사항:'안내'}
+  let mode
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const host = new URL(url).hostname
+    if (host === 'apis.data.go.kr') return Response.json([{resHeader:[{SS_CODE:'Y'}], dsAhflInfo:[
+      {AHFL_URL:'https://apply.lh.or.kr/file', AHFL_NM: '공고문.' + (mode === 'hwp' ? 'hwp' : 'pdf')},
+    ]}])
+    if (host === 'apply.lh.or.kr') return new Response(mode === 'html' ? '<html>' : '%PDF-1.4')
+    if (JSON.parse(options.body).contents[0].parts.length === 2) {
+      return Response.json({error:{message:'The document has no pages'}}, {status:400})
+    }
+    return Response.json({candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify(summary)}]}}]})
+  })
+  const row = {PAN_ID:'7', PAN_NM:'청년 행복주택', PAN_SS:'공고중', CLSG_DT:'2026.12.31',
+    DTL_URL:'https://apply.lh.or.kr/notice?panId=7', CCR_CNNT_SYS_DS_CD:'03', SPL_INF_TP_CD:'010'}
+  for (mode of ['hwp','html','unreadable']) {
+    const {notices, failed} = await mergeNotices([], [row])
+    assert.equal(failed, 0)
+    assert.equal(notices[0].필수준비물, '공식 공고문 확인 필요')
+    const refreshed = await mergeNotices(notices, [row], undefined, {refreshIncomplete:true})
+    assert.equal(refreshed.notices[0], notices[0])
+  }
+  const messages = log.mock.calls.map(c => c.arguments.join(' ')).join('\n')
+  assert.match(messages, /PDF 미첨부\/추출 불가 7 .*HWP/)
+  assert.match(messages, /PDF 헤더 없음/)
+  assert.match(messages, /document has no pages/)
 })
